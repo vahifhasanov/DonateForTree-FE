@@ -28,6 +28,8 @@ dist-ssr
 
 cypress/screenshots
 cypress/videos
+coverage/
+.nyc_output/
 .cache/
 .tmp/
 # Local migration sources, backups and MySQL exports
