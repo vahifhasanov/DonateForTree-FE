@@ -1,0 +1,12 @@
+{
+  "all": true,
+  "extension": [".jsx"],
+  "include": [
+    "src/App.jsx",
+    "src/components/**/*.jsx",
+    "src/pages/**/*.jsx",
+    "src/context/AuthProvider.jsx"
+  ],
+  "reporter": ["html", "text-summary", "json-summary"],
+  "report-dir": "coverage"
+}
