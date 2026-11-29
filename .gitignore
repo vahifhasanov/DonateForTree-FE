@@ -11,6 +11,9 @@ node_modules
 dist
 dist-ssr
 *.local
+.env
+.env.*
+!.env.example
 
 # Editor directories and files
 .vscode/*
@@ -25,3 +28,8 @@ dist-ssr
 
 cypress/screenshots
 cypress/videos
+.cache/
+.tmp/
+# Local migration sources, backups and MySQL exports
+mock/*.local.json*
+*.local.sql*
