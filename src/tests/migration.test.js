@@ -9,7 +9,7 @@ import {
 } from 'node:fs'
 import { resolve } from 'node:path'
 import legacy from '../../mock/migrations/legacy-trees.json'
-import { createDemoApi } from '../../mock/server.js'
+import { removeLegacySeed } from '../../mock/migrations/remove-legacy-seed.js'
 import { plantingCoordinates, REGIONS } from '../utils/trees.js'
 
 describe('Safe seed migration and geographical placement', () => {
@@ -29,14 +29,15 @@ describe('Safe seed migration and geographical placement', () => {
         trees: [legacy.trees[0], posted, edited],
       }
       writeFileSync(path, JSON.stringify(db))
-      createDemoApi(path)
+      removeLegacySeed(db, path)
+      writeFileSync(path, JSON.stringify(db))
       const migrated = JSON.parse(readFileSync(path, 'utf8'))
       expect(migrated.users).toEqual(db.users)
       expect(migrated.trees).toEqual([posted, edited])
       expect(
         readdirSync(dir).filter((file) => file.includes('before-seed-removal')),
       ).toHaveLength(1)
-      createDemoApi(path)
+      expect(removeLegacySeed(migrated, path)).toBe(0)
       expect(JSON.parse(readFileSync(path, 'utf8')).trees).toEqual([
         posted,
         edited,

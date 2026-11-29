@@ -30,4 +30,6 @@ cypress/screenshots
 cypress/videos
 .cache/
 .tmp/
+# Local migration sources, backups and MySQL exports
 mock/*.local.json*
+*.local.sql*

@@ -1,7 +1,8 @@
 import { defineConfig } from 'cypress'
+import { cypressFrontendPort } from './cypress/servers.js'
 export default defineConfig({
   e2e: {
-    baseUrl: 'http://127.0.0.1:5174',
+    baseUrl: `http://127.0.0.1:${cypressFrontendPort}`,
     setupNodeEvents(on) {
       on('before:browser:launch', (browser, launchOptions) => {
         if (browser.name === 'electron') {
@@ -19,5 +20,9 @@ export default defineConfig({
   },
   viewportWidth: 1920,
   viewportHeight: 1080,
+  expose: {
+    captureLayoutScreenshots: process.env.CAPTURE_LAYOUT_SCREENSHOTS === '1',
+  },
+  trashAssetsBeforeRuns: false,
   video: false,
 })

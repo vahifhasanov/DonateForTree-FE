@@ -2,22 +2,22 @@
 import express from 'express'
 import bcrypt from 'bcryptjs'
 import { createServer } from 'node:http'
-import {
-  existsSync,
-  readFileSync,
-  writeFileSync,
-  renameSync,
-  mkdirSync,
-} from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { once } from 'node:events'
+import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { removeLegacySeed } from '../mock/migrations/remove-legacy-seed.js'
+import { randomBytes, randomUUID } from 'node:crypto'
 import {
-  randomBytes,
-  randomUUID,
-  scryptSync,
-  timingSafeEqual,
-} from 'node:crypto'
+  createPool,
+  ensureDemoUser,
+  insertTree,
+  insertUser,
+  loadLocalEnv,
+  transaction,
+  treeColumns,
+  treeFromRow,
+  workingDatabase,
+} from './database.js'
+import { isScryptHash, verifyPassword } from './password.js'
 import {
   PRICE_PER_TREE,
   REGIONS,
@@ -26,61 +26,14 @@ import {
   validatePlanting,
 } from '../src/utils/trees.js'
 
-const seedPath = fileURLToPath(new URL('../mock/seed.json', import.meta.url))
-const hash = (password, salt) => scryptSync(password, salt, 64).toString('hex')
 const publicUser = ({ id, name, email }) => ({ id, name, email })
-const publicTree = (tree) => {
-  const { requestKey, ...data } = tree
-  void requestKey
-  return data
-}
 const apiError = (status, message) =>
   Object.assign(new Error(message), { status })
 
-export function createApi(databasePath) {
-  mkdirSync(dirname(databasePath), { recursive: true })
-  const db = JSON.parse(
-    readFileSync(
-      existsSync(databasePath) ? databasePath : seedPath,
-      'utf8',
-    ).replace(/^\uFEFF/, ''),
-  )
+export function createApi(db) {
   const sessions = new Map()
-  if (existsSync(databasePath)) removeLegacySeed(db, databasePath)
-  function persist() {
-    const temporaryPath = `${databasePath}.tmp`
-    writeFileSync(temporaryPath, JSON.stringify(db, null, 2))
-    renameSync(temporaryPath, databasePath)
-  }
-  if (
-    !db.users.some(
-      (user) =>
-        user.id === 'demo' ||
-        user.email?.trim().toLowerCase() === 'demo@example.com',
-    )
-  ) {
-    db.users.push({
-      id: 'demo',
-      name: 'Demo Gardener',
-      email: 'demo@example.com',
-      passwordHash: bcrypt.hashSync('DemoTree2026!', 10),
-    })
-  }
-  // Preserve accounts with old plaintext credentials, replacing only the password.
-  for (const user of db.users) {
-    if (typeof user.password === 'string') {
-      if (bcrypt.truncates(user.password)) {
-        user.salt = randomBytes(16).toString('hex')
-        user.passwordHash = hash(user.password, user.salt)
-      } else {
-        user.passwordHash = bcrypt.hashSync(user.password, 10)
-        delete user.salt
-      }
-      delete user.password
-    }
-  }
-  persist()
-  function currentUser(req) {
+
+  async function currentUser(req) {
     const token = (/^Bearer ([a-f0-9]{64})$/.exec(
       req.headers.authorization || '',
     ) || [])[1]
@@ -89,7 +42,10 @@ export function createApi(databasePath) {
       sessions.delete(token)
       throw apiError(401, 'Your session has expired. Please log in again.')
     }
-    const user = db.users.find((item) => item.id === session.userId)
+    const [[user]] = await db.execute(
+      'SELECT id, name, email FROM users WHERE id = ?',
+      [session.userId],
+    )
     if (!user) throw apiError(401, 'Please log in again.')
     return user
   }
@@ -129,35 +85,40 @@ export function createApi(databasePath) {
   })
   app.use(express.json({ limit: '16kb' }))
   const send = (res, data, status = 200) => res.status(status).json(data)
-  function requireAuth(req, res, next) {
-    try {
-      req.user = currentUser(req)
-      next()
-    } catch (error) {
-      next(error)
-    }
+  async function requireAuth(req, res, next) {
+    req.user = await currentUser(req)
+    next()
   }
   function jsonObject(req, res, next) {
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body))
       return next(apiError(400, 'Expected a JSON object.'))
     next()
   }
-  app.get('/trees', (req, res) => send(res, db.trees.map(publicTree)))
-  app.get('/trees/:id', (req, res) => {
-    const tree = db.trees.find((item) => item.id === req.params.id)
+  app.get('/trees', async (req, res) => {
+    const [trees] = await db.execute(
+      `SELECT ${treeColumns} FROM trees ORDER BY sequence_id`,
+    )
+    return send(res, trees.map(treeFromRow))
+  })
+  app.get('/trees/:id', async (req, res) => {
+    const [[tree]] = await db.execute(
+      `SELECT ${treeColumns} FROM trees WHERE id = ?`,
+      [req.params.id],
+    )
     if (!tree) throw apiError(404, 'Tree not found.')
-    return send(res, publicTree(tree))
+    return send(res, treeFromRow(tree))
   })
   app.get('/auth/me', requireAuth, (req, res) =>
     send(res, publicUser(req.user)),
   )
-  app.get('/my-trees', requireAuth, (req, res) =>
-    send(
-      res,
-      db.trees.filter((tree) => tree.userId === req.user.id).map(publicTree),
-    ),
-  )
-  app.post(['/auth/register', '/auth/login'], jsonObject, (req, res) => {
+  app.get('/my-trees', requireAuth, async (req, res) => {
+    const [trees] = await db.execute(
+      `SELECT ${treeColumns} FROM trees WHERE user_id = ? ORDER BY sequence_id`,
+      [req.user.id],
+    )
+    return send(res, trees.map(treeFromRow))
+  })
+  app.post(['/auth/register', '/auth/login'], jsonObject, async (req, res) => {
     const body = req.body
     const signup = req.path === '/auth/register'
     const error = validateCredentials(body ?? {}, signup)
@@ -165,46 +126,40 @@ export function createApi(databasePath) {
     if (signup && bcrypt.truncates(body.password))
       throw apiError(400, 'Password must not exceed 72 UTF-8 bytes.')
     const email = body.email.trim().toLowerCase()
-    let user = db.users.find(
-      (item) => item.email?.trim().toLowerCase() === email,
-    )
+    let user
     if (signup) {
-      if (user) throw apiError(409, 'This email is already registered.')
       user = {
         id: randomUUID(),
         name: body.name.trim(),
         email,
-        passwordHash: bcrypt.hashSync(body.password, 10),
+        passwordHash: await bcrypt.hash(body.password, 10),
       }
-      db.users.push(user)
       try {
-        persist()
+        await insertUser(db, user)
       } catch (error) {
-        db.users.pop()
+        if (error.code === 'ER_DUP_ENTRY')
+          throw apiError(409, 'This email is already registered.')
         throw error
       }
     } else {
-      let valid = false
-      if (user?.salt && /^[a-f0-9]{128}$/.test(user.passwordHash)) {
-        valid = timingSafeEqual(
-          Buffer.from(hash(body.password, user.salt), 'hex'),
-          Buffer.from(user.passwordHash, 'hex'),
+      const [[account]] = await db.execute(
+        'SELECT id, name, email, password_hash AS passwordHash, salt FROM users WHERE email = ?',
+        [email],
+      )
+      user = account
+      if (!(await verifyPassword(user, body.password)))
+        throw apiError(401, 'Incorrect email or password.')
+      if (isScryptHash(user) && !bcrypt.truncates(body.password)) {
+        await db.execute(
+          'UPDATE users SET password_hash = ?, salt = NULL WHERE id = ? AND password_hash = ? AND salt = ?',
+          [
+            await bcrypt.hash(body.password, 10),
+            user.id,
+            user.passwordHash,
+            user.salt,
+          ],
         )
-        if (valid && !bcrypt.truncates(body.password)) {
-          const previous = { ...user }
-          user.passwordHash = bcrypt.hashSync(body.password, 10)
-          delete user.salt
-          try {
-            persist()
-          } catch (error) {
-            Object.assign(user, previous)
-            throw error
-          }
-        }
-      } else if (user?.passwordHash && !bcrypt.truncates(body.password)) {
-        valid = bcrypt.compareSync(body.password, user.passwordHash)
       }
-      if (!valid) throw apiError(401, 'Incorrect email or password.')
     }
     return send(res, startSession(user), signup ? 201 : 200)
   })
@@ -212,7 +167,7 @@ export function createApi(databasePath) {
     sessions.delete(req.headers.authorization.slice(7))
     return send(res, { success: true })
   })
-  app.post('/trees', requireAuth, jsonObject, (req, res) => {
+  app.post('/trees', requireAuth, jsonObject, async (req, res) => {
     const body = req.body
     const user = req.user
     const error = validatePlanting(body ?? {})
@@ -224,47 +179,54 @@ export function createApi(databasePath) {
       requestKey.length > 100
     )
       throw apiError(400, 'A valid planting request key is required.')
-    const existing = db.trees.find(
-      (tree) => tree.userId === user.id && tree.requestKey === requestKey,
-    )
-    if (existing) {
-      if (
-        ['quantity', 'species', 'region'].some(
-          (field) => existing[field] !== body[field],
-        )
-      )
-        throw apiError(
-          409,
-          'This request key was already used for different planting parameters.',
-        )
-      return send(res, publicTree(existing))
-    }
     const { quantity, species, region } = body
-    const place = REGIONS.find((item) => item.id === region)
-    const coordinates = plantingCoordinates(
-      region,
-      db.trees.filter((tree) => tree.region === region).length,
-    )
-    const tree = {
-      id: randomUUID(),
-      userId: user.id,
-      quantity,
-      species,
-      region,
-      location: place.location,
-      coordinates,
-      total: quantity * PRICE_PER_TREE,
-      plantedAt: new Date().toISOString().slice(0, 10),
-      requestKey,
-    }
-    db.trees.push(tree)
-    try {
-      persist()
-    } catch (error) {
-      db.trees.pop()
-      throw error
-    }
-    return send(res, publicTree(tree), 201)
+    const { tree, status } = await transaction(db, async (connection) => {
+      // Use a consistent lock order and acquire both locks before the first snapshot read.
+      const [[owner]] = await connection.execute(
+        'SELECT id FROM users WHERE id = ? FOR UPDATE',
+        [user.id],
+      )
+      if (!owner) throw apiError(401, 'Please log in again.')
+      await connection.execute(
+        'SELECT id FROM regions WHERE id = ? FOR UPDATE',
+        [region],
+      )
+      const [[existing]] = await connection.execute(
+        `SELECT ${treeColumns} FROM trees WHERE user_id = ? AND request_key = ?`,
+        [user.id, requestKey],
+      )
+      if (existing) {
+        if (
+          existing.quantity !== quantity ||
+          existing.species !== species ||
+          existing.region !== region
+        )
+          throw apiError(
+            409,
+            'This request key was already used for different planting parameters.',
+          )
+        return { tree: treeFromRow(existing), status: 200 }
+      }
+      const [[{ count }]] = await connection.execute(
+        'SELECT COUNT(*) AS count FROM trees WHERE region = ?',
+        [region],
+      )
+      const place = REGIONS.find((item) => item.id === region)
+      const tree = {
+        id: randomUUID(),
+        userId: user.id,
+        quantity,
+        species,
+        region,
+        location: place.location,
+        coordinates: plantingCoordinates(region, count),
+        total: quantity * PRICE_PER_TREE,
+        plantedAt: new Date().toISOString().slice(0, 10),
+      }
+      await insertTree(connection, tree, requestKey)
+      return { tree, status: 201 }
+    })
+    return send(res, tree, status)
   })
   app.use((req, res, next) => next(apiError(404, 'API endpoint not found.')))
   app.use((error, req, res, next) => {
@@ -283,18 +245,38 @@ export function createApi(databasePath) {
   return createServer(app)
 }
 
+export async function startApi({ database, port }) {
+  const pool = createPool(database)
+  try {
+    await ensureDemoUser(pool)
+    const server = createApi(pool)
+    await once(server.listen(port, '127.0.0.1'), 'listening')
+    console.log(`Express API: http://127.0.0.1:${server.address().port}`)
+    return async () => {
+      try {
+        await new Promise((done) => server.close(done))
+      } finally {
+        await pool.end()
+      }
+    }
+  } catch (error) {
+    await pool.end()
+    throw error
+  }
+}
+
 if (
   process.argv[1] &&
   resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
-  const port = Number(process.env.API_PORT || 3001)
-  createApi(
-    resolve(
-      process.env.API_DB_PATH ||
-        process.env.DEMO_DB_PATH ||
-        'mock/db.local.json',
-    ),
-  ).listen(port, '127.0.0.1', () => {
-    console.log(`Express API: http://127.0.0.1:${port}`)
-  })
+  try {
+    loadLocalEnv()
+    await startApi({
+      database: workingDatabase(),
+      port: Number(process.env.API_PORT || 3001),
+    })
+  } catch (error) {
+    console.error(`Express startup failed: ${error.code || error.message}`)
+    process.exitCode = 1
+  }
 }

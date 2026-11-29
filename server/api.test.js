@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  test,
+  vi,
+} from 'vitest'
 import {
   mkdtempSync,
   mkdirSync,
@@ -10,21 +18,36 @@ import { resolve } from 'node:path'
 import { scryptSync } from 'node:crypto'
 import bcrypt from 'bcryptjs'
 import { createApi } from './index.js'
+import { importJson } from './import-json.js'
+import { openTestDatabase } from './test-database.js'
 
 let directory, database, server, base
-beforeEach(() => {
+beforeAll(async () => {
+  database = await openTestDatabase()
+}, 40000)
+beforeEach(async () => {
+  await database.reset()
   mkdirSync('.tmp', { recursive: true })
   directory = mkdtempSync(resolve('.tmp/express-test-'))
-  database = resolve(directory, 'db.json')
 })
 afterEach(async () => {
   vi.restoreAllMocks()
   if (server?.listening) await new Promise((done) => server.close(done))
   server = null
-  rmSync(directory, { recursive: true, force: true })
+  if (directory) rmSync(directory, { recursive: true, force: true })
+  directory = null
+})
+afterAll(async () => {
+  if (database) {
+    try {
+      await database.reset()
+    } finally {
+      await database.close()
+    }
+  }
 })
 async function start() {
-  server = createApi(database)
+  server = createApi(database.pool)
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
   base = `http://127.0.0.1:${server.address().port}`
 }
@@ -63,14 +86,31 @@ test('new accounts store bcrypt hashes and only expose public user fields', asyn
   const session = await register()
   expect(session.token).toMatch(/^[a-f0-9]{64}$/)
   expect(Object.keys(session.user).sort()).toEqual(['email', 'id', 'name'])
-  const saved = JSON.parse(readFileSync(database, 'utf8')).users.find(
-    (u) => u.id === session.user.id,
+  const [[saved]] = await database.pool.execute(
+    'SELECT password_hash AS passwordHash, salt FROM users WHERE id = ?',
+    [session.user.id],
   )
   expect(saved.passwordHash).toMatch(/^\$2[aby]\$10\$/)
   expect(bcrypt.compareSync(credentials.password, saved.passwordHash)).toBe(
     true,
   )
-  expect(saved.password).toBeUndefined()
+  expect(saved.salt).toBeNull()
+})
+
+test('concurrent registrations with the same normalized email create one account', async () => {
+  await start()
+  const responses = await Promise.all([
+    call('/auth/register', { body: credentials }),
+    call('/auth/register', {
+      body: { ...credentials, email: credentials.email.toUpperCase() },
+    }),
+  ])
+  expect(responses.map(({ status }) => status).sort()).toEqual([201, 409])
+  const [[{ count }]] = await database.pool.execute(
+    'SELECT COUNT(*) AS count FROM users WHERE email = ?',
+    [credentials.email],
+  )
+  expect(count).toBe(1)
 })
 
 test.each([
@@ -188,48 +228,110 @@ test('idempotency survives restart, handles concurrent retries and is scoped per
   ).toHaveLength(1)
 })
 
-test.each(['plaintext', 'scrypt'])(
+test.each(['plaintext', 'scrypt', 'bcrypt', 'long plaintext'])(
   'preserves legacy %s accounts and plantings while migrating hashes',
   async (format) => {
     const salt = 'legacy-salt'
+    const password =
+      format === 'long plaintext' ? 'я'.repeat(37) : credentials.password
     const user = {
       id: 'legacy',
       name: credentials.name,
       email: credentials.email,
-      ...(format === 'plaintext'
-        ? { password: credentials.password }
-        : {
-            salt,
-            passwordHash: scryptSync(credentials.password, salt, 64).toString(
-              'hex',
-            ),
-          }),
+      ...(format === 'bcrypt'
+        ? { passwordHash: bcrypt.hashSync(password, 10) }
+        : format === 'scrypt'
+          ? {
+              salt,
+              passwordHash: scryptSync(password, salt, 64).toString('hex'),
+            }
+          : { password }),
     }
     const trees = [
       {
         ...planting,
         id: 'preserved',
         userId: 'legacy',
+        location: 'Legacy location',
+        coordinates: [50.45, 30.52],
+        plantedAt: '2025-05-23',
+        total: 450,
         requestKey: 'old-request',
       },
     ]
-    writeFileSync(database, JSON.stringify({ users: [user], trees }))
+    const path = resolve(directory, 'db.json')
+    const original = JSON.stringify({ users: [user], trees })
+    writeFileSync(path, original)
+    expect(await importJson(database.pool, path)).toEqual({
+      users: 1,
+      trees: 1,
+    })
     await start()
-    const login = await call('/auth/login', { body: credentials })
+    const login = await call('/auth/login', {
+      body: { ...credentials, password },
+    })
     expect(login.status).toBe(200)
-    const db = JSON.parse(readFileSync(database, 'utf8'))
-    expect(db.users.find((u) => u.id === 'legacy').passwordHash).toMatch(
-      /^\$2[aby]\$/,
+    const [[stored]] = await database.pool.execute(
+      'SELECT password_hash, salt FROM users WHERE id = ?',
+      ['legacy'],
     )
-    expect(readFileSync(database, 'utf8')).not.toContain(credentials.password)
-    expect(db.trees).toEqual(trees)
+    const pattern =
+      format === 'long plaintext' ? /^[a-f0-9]{128}$/ : /^\$2[aby]\$/
+    expect(stored.password_hash).toMatch(pattern)
+    if (format === 'bcrypt')
+      expect(stored.password_hash).toBe(user.passwordHash)
+    const [{ requestKey, ...tree }] = trees
+    const retry = await call('/trees', {
+      body: planting,
+      token: login.data.token,
+      key: requestKey,
+    })
+    expect(retry.status).toBe(200)
+    expect(retry.data).toEqual(tree)
+    expect(await importJson(database.pool, path)).toBeNull()
+    expect(readFileSync(path, 'utf8')).toBe(original)
   },
 )
+
+test('a foreign-key conflict rolls back the entire JSON import', async () => {
+  const path = resolve(directory, 'invalid.json')
+  writeFileSync(
+    path,
+    JSON.stringify({
+      users: [{ id: 'legacy', ...credentials }],
+      trees: [
+        {
+          ...planting,
+          id: 'missing-owner',
+          userId: 'unknown',
+          location: 'Kyiv',
+          coordinates: [50.45, 30.52],
+          plantedAt: '2025-05-23',
+          total: 450,
+        },
+      ],
+    }),
+  )
+  await expect(importJson(database.pool, path)).rejects.toMatchObject({
+    code: 'ER_NO_REFERENCED_ROW_2',
+  })
+  const [[saved]] = await database.pool.execute(
+    'SELECT id FROM users WHERE id = ?',
+    ['legacy'],
+  )
+  expect(saved).toBeUndefined()
+  const [[{ count }]] = await database.pool.execute(
+    'SELECT COUNT(*) AS count FROM json_imports',
+  )
+  expect(count).toBe(0)
+})
 
 test('failed writes return 500 without leaking paths or retaining an unsaved record', async () => {
   await start()
   const { token } = await register()
-  mkdirSync(database + '.tmp') // A directory prevents the atomic temporary-file write.
+  vi.spyOn(database.pool, 'getConnection').mockRejectedValueOnce(
+    new Error(directory),
+  )
   const result = await call('/trees', {
     body: planting,
     token,
@@ -238,6 +340,11 @@ test('failed writes return 500 without leaking paths or retaining an unsaved rec
   expect(result.status).toBe(500)
   expect(result.data.message).not.toContain(directory)
   expect((await call('/my-trees', { token })).data).toEqual([])
+  const execute = database.pool.execute.bind(database.pool)
+  vi.spyOn(database.pool, 'execute').mockImplementationOnce((sql, values) => {
+    if (sql.startsWith('INSERT INTO users')) throw new Error(directory)
+    return execute(sql, values)
+  })
   const failedSignup = await call('/auth/register', {
     body: { ...credentials, email: 'unsaved@example.com' },
   })

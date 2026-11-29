@@ -1,9 +1,11 @@
-﻿describe('Lab 6 business workflows', () => {
+import { cypressApi } from '../servers.js'
+
+describe('Lab 6 business workflows', () => {
   it('redirects guests, registers, creates a planting via POST and restores it after reload', () => {
     cy.visit('/plant')
     cy.location('pathname').should('eq', '/login')
     cy.contains('a', 'SIGN UP').click()
-    const email = `gardener-${Date.now()}@example.com`
+    const email = `gardener-${crypto.randomUUID()}@example.com`
     cy.get('[name="name"]').type('Test Gardener')
     cy.get('[name="email"]').type(email)
     cy.get('[name="password"]').type('Example123!')
@@ -51,13 +53,13 @@
     cy.contains('No trees match your filters.').should('be.visible')
   })
   it('uses actual Leaflet markers, popup, zoom, search and combined filters', () => {
-    cy.request('POST', 'http://127.0.0.1:3001/auth/login', {
+    cy.request('POST', new URL('/auth/login', cypressApi).href, {
       email: 'demo@example.com',
       password: 'DemoTree2026!',
     }).then(({ body }) => {
       cy.request({
         method: 'POST',
-        url: 'http://127.0.0.1:3001/trees',
+        url: new URL('/trees', cypressApi).href,
         headers: {
           Authorization: 'Bearer ' + body.token,
           'Idempotency-Key': 'map-test-' + Date.now(),

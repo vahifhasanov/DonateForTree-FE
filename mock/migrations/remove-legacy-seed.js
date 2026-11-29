@@ -7,8 +7,8 @@ const legacy = JSON.parse(
 ).trees
 
 // IDs alone are insufficient: preserve changed records and anything created by POST.
-export function removeLegacySeed(db, databasePath) {
-  const matches = (tree) =>
+export function isLegacySeed(tree) {
+  return (
     !tree.requestKey &&
     legacy.some(
       (old) =>
@@ -17,7 +17,11 @@ export function removeLegacySeed(db, databasePath) {
           (key) => JSON.stringify(tree[key]) === JSON.stringify(old[key]),
         ),
     )
-  const retained = db.trees.filter((tree) => !matches(tree))
+  )
+}
+
+export function removeLegacySeed(db, databasePath) {
+  const retained = db.trees.filter((tree) => !isLegacySeed(tree))
   if (retained.length === db.trees.length) return 0
   copyFileSync(
     databasePath,

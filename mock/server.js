@@ -1,2 +1,2 @@
-// Compatibility entry point for lab 6 migration tools and tests.
+// Compatibility export for the Express API.
 export { createApi as createDemoApi } from '../server/index.js'
