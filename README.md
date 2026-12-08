@@ -137,3 +137,21 @@ Cypress самостійно запускає Vite на порту 5175 та Exp
 
 SQL-запити для MySQL Workbench і результати перевірок наведені у
 [звіті лабораторної №7](docs/lab7-report.md).
+
+### Компонентні тести та покриття
+
+Лабораторна №8 використовує Cypress Component Testing із React і Vite.
+Компоненти монтуються окремо, API-відповіді підставляються в Cypress.
+Для компонентних тестів достатньо встановити залежності через `npm ci`.
+
+```sh
+npm run test:component       # Усі компонентні тести
+npm run test:component:open  # Інтерактивний Cypress
+npm run test:coverage        # Компонентні тести зі звітом Istanbul
+```
+
+Відкрийте `coverage/index.html` у браузері. У PowerShell це можна зробити
+командою `Start-Process .\coverage\index.html`. Звіт показує Statements,
+Branches, Functions і Lines для `App`, `AuthProvider`, компонентів із
+`src/components/` та сторінок із `src/pages/`. Його також можна переглядати
+по окремих файлах. Згенеровані HTML та JSON зберігаються локально в `coverage/`.
