@@ -32,6 +32,6 @@ coverage/
 .nyc_output/
 .cache/
 .tmp/
-# Local migration sources, backups and MySQL exports
+# Local data backups and MySQL exports
 mock/*.local.json*
 *.local.sql*
