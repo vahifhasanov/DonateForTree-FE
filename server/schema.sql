@@ -3,8 +3,7 @@ CREATE TABLE IF NOT EXISTS users (
   name VARCHAR(255) NOT NULL,
   -- Lowercasing a 254-character address can expand some Unicode characters.
   email VARCHAR(508) NOT NULL,
-  password_hash VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  salt VARCHAR(255) NULL,
+  password_hash CHAR(60) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   CONSTRAINT uq_users_email UNIQUE (email)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
@@ -39,8 +38,3 @@ CREATE TABLE IF NOT EXISTS trees (
   KEY ix_trees_user_sequence (user_id, sequence_id),
   KEY ix_trees_region (region)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
-
-CREATE TABLE IF NOT EXISTS json_imports (
-  source_sha256 BINARY(32) PRIMARY KEY,
-  imported_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-) ENGINE=InnoDB;

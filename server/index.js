@@ -7,6 +7,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomBytes, randomUUID } from 'node:crypto'
 import {
+  BCRYPT_ROUNDS,
   createPool,
   ensureDemoUser,
   insertTree,
@@ -17,7 +18,6 @@ import {
   treeFromRow,
   workingDatabase,
 } from './database.js'
-import { isScryptHash, verifyPassword } from './password.js'
 import {
   PRICE_PER_TREE,
   REGIONS,
@@ -26,17 +26,20 @@ import {
   validatePlanting,
 } from '../src/utils/trees.js'
 
-const publicUser = ({ id, name, email }) => ({ id, name, email })
+const SESSION_DURATION_MS = 24 * 60 * 60 * 1000
+const SESSION_TOKEN_BYTES = 32
+const MIN_REQUEST_KEY_LENGTH = 8
+const MAX_REQUEST_KEY_LENGTH = 100
+
 const apiError = (status, message) =>
   Object.assign(new Error(message), { status })
 
 export function createApi(db) {
   const sessions = new Map()
 
-  async function currentUser(req) {
-    const token = (/^Bearer ([a-f0-9]{64})$/.exec(
-      req.headers.authorization || '',
-    ) || [])[1]
+  async function requireAuth(req, res, next) {
+    const token = (/^Bearer (\S+)$/.exec(req.headers.authorization || '') ||
+      [])[1]
     const session = sessions.get(token)
     if (!session || session.expires < Date.now()) {
       sessions.delete(token)
@@ -47,15 +50,22 @@ export function createApi(db) {
       [session.userId],
     )
     if (!user) throw apiError(401, 'Please log in again.')
-    return user
+    req.user = user
+    req.token = token
+    next()
   }
+
   function startSession(user) {
     for (const [key, session] of sessions)
       if (session.expires < Date.now()) sessions.delete(key)
-    const token = randomBytes(32).toString('hex')
-    sessions.set(token, { userId: user.id, expires: Date.now() + 86400000 })
-    return { user: publicUser(user), token }
+    const token = randomBytes(SESSION_TOKEN_BYTES).toString('hex')
+    sessions.set(token, {
+      userId: user.id,
+      expires: Date.now() + SESSION_DURATION_MS,
+    })
+    return token
   }
+
   const app = express()
   app.disable('x-powered-by')
   app.use((req, res, next) => {
@@ -84,11 +94,6 @@ export function createApi(db) {
     next()
   })
   app.use(express.json({ limit: '16kb' }))
-  const send = (res, data, status = 200) => res.status(status).json(data)
-  async function requireAuth(req, res, next) {
-    req.user = await currentUser(req)
-    next()
-  }
   function jsonObject(req, res, next) {
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body))
       return next(apiError(400, 'Expected a JSON object.'))
@@ -98,7 +103,7 @@ export function createApi(db) {
     const [trees] = await db.execute(
       `SELECT ${treeColumns} FROM trees ORDER BY sequence_id`,
     )
-    return send(res, trees.map(treeFromRow))
+    res.json(trees.map(treeFromRow))
   })
   app.get('/trees/:id', async (req, res) => {
     const [[tree]] = await db.execute(
@@ -106,77 +111,70 @@ export function createApi(db) {
       [req.params.id],
     )
     if (!tree) throw apiError(404, 'Tree not found.')
-    return send(res, treeFromRow(tree))
+    res.json(treeFromRow(tree))
   })
-  app.get('/auth/me', requireAuth, (req, res) =>
-    send(res, publicUser(req.user)),
-  )
+  app.get('/auth/me', requireAuth, (req, res) => res.json(req.user))
   app.get('/my-trees', requireAuth, async (req, res) => {
     const [trees] = await db.execute(
       `SELECT ${treeColumns} FROM trees WHERE user_id = ? ORDER BY sequence_id`,
       [req.user.id],
     )
-    return send(res, trees.map(treeFromRow))
+    res.json(trees.map(treeFromRow))
   })
-  app.post(['/auth/register', '/auth/login'], jsonObject, async (req, res) => {
-    const body = req.body
-    const signup = req.path === '/auth/register'
-    const error = validateCredentials(body ?? {}, signup)
+  app.post('/auth/register', jsonObject, async (req, res) => {
+    const error = validateCredentials(req.body, true)
     if (error) throw apiError(400, error)
-    if (signup && bcrypt.truncates(body.password))
+    const { name, email, password } = req.body
+    if (bcrypt.truncates(password))
       throw apiError(400, 'Password must not exceed 72 UTF-8 bytes.')
-    const email = body.email.trim().toLowerCase()
-    let user
-    if (signup) {
-      user = {
-        id: randomUUID(),
-        name: body.name.trim(),
-        email,
-        passwordHash: await bcrypt.hash(body.password, 10),
-      }
-      try {
-        await insertUser(db, user)
-      } catch (error) {
-        if (error.code === 'ER_DUP_ENTRY')
-          throw apiError(409, 'This email is already registered.')
-        throw error
-      }
-    } else {
-      const [[account]] = await db.execute(
-        'SELECT id, name, email, password_hash AS passwordHash, salt FROM users WHERE email = ?',
-        [email],
-      )
-      user = account
-      if (!(await verifyPassword(user, body.password)))
-        throw apiError(401, 'Incorrect email or password.')
-      if (isScryptHash(user) && !bcrypt.truncates(body.password)) {
-        await db.execute(
-          'UPDATE users SET password_hash = ?, salt = NULL WHERE id = ? AND password_hash = ? AND salt = ?',
-          [
-            await bcrypt.hash(body.password, 10),
-            user.id,
-            user.passwordHash,
-            user.salt,
-          ],
-        )
-      }
+
+    const user = {
+      id: randomUUID(),
+      name: name.trim(),
+      email: email.trim().toLowerCase(),
     }
-    return send(res, startSession(user), signup ? 201 : 200)
+    const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS)
+    try {
+      await insertUser(db, { ...user, passwordHash })
+    } catch (error) {
+      if (error.code === 'ER_DUP_ENTRY')
+        throw apiError(409, 'This email is already registered.')
+      throw error
+    }
+    res.status(201).json({ user, token: startSession(user) })
+  })
+  app.post('/auth/login', jsonObject, async (req, res) => {
+    const error = validateCredentials(req.body)
+    if (error) throw apiError(400, error)
+    const { email: inputEmail, password } = req.body
+    const [[user]] = await db.execute(
+      'SELECT id, name, email, password_hash AS passwordHash FROM users WHERE email = ?',
+      [inputEmail.trim().toLowerCase()],
+    )
+    if (
+      !user ||
+      bcrypt.truncates(password) ||
+      !(await bcrypt.compare(password, user.passwordHash))
+    )
+      throw apiError(401, 'Incorrect email or password.')
+
+    const { id, name, email } = user
+    res.json({ user: { id, name, email }, token: startSession(user) })
   })
   app.post('/auth/logout', requireAuth, (req, res) => {
-    sessions.delete(req.headers.authorization.slice(7))
-    return send(res, { success: true })
+    sessions.delete(req.token)
+    res.json({ success: true })
   })
   app.post('/trees', requireAuth, jsonObject, async (req, res) => {
     const body = req.body
     const user = req.user
-    const error = validatePlanting(body ?? {})
+    const error = validatePlanting(body)
     if (error) throw apiError(400, error)
     const requestKey = req.headers['idempotency-key']
     if (
       typeof requestKey !== 'string' ||
-      requestKey.length < 8 ||
-      requestKey.length > 100
+      requestKey.length < MIN_REQUEST_KEY_LENGTH ||
+      requestKey.length > MAX_REQUEST_KEY_LENGTH
     )
       throw apiError(400, 'A valid planting request key is required.')
     const { quantity, species, region } = body
@@ -221,12 +219,12 @@ export function createApi(db) {
         location: place.location,
         coordinates: plantingCoordinates(region, count),
         total: quantity * PRICE_PER_TREE,
-        plantedAt: new Date().toISOString().slice(0, 10),
+        plantedAt: new Date().toISOString().split('T')[0],
       }
       await insertTree(connection, tree, requestKey)
       return { tree, status: 201 }
     })
-    return send(res, tree, status)
+    res.status(status).json(tree)
   })
   app.use((req, res, next) => next(apiError(404, 'API endpoint not found.')))
   app.use((error, req, res, next) => {

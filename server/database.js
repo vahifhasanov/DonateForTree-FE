@@ -5,6 +5,7 @@ import bcrypt from 'bcryptjs'
 
 export const TEST_DATABASE = 'donatefortree_test'
 export const E2E_DATABASE = 'donatefortree_e2e'
+export const BCRYPT_ROUNDS = 10
 
 export function loadLocalEnv() {
   try {
@@ -78,10 +79,10 @@ export async function transaction(pool, run) {
   }
 }
 
-export function insertUser(db, { id, name, email, passwordHash, salt = null }) {
+export function insertUser(db, { id, name, email, passwordHash }) {
   return db.execute(
-    'INSERT INTO users (id, name, email, password_hash, salt) VALUES (?, ?, ?, ?, ?)',
-    [id, name, email, passwordHash, salt],
+    'INSERT INTO users (id, name, email, password_hash) VALUES (?, ?, ?, ?)',
+    [id, name, email, passwordHash],
   )
 }
 
@@ -96,7 +97,7 @@ export async function ensureDemoUser(db) {
       id: 'demo',
       name: 'Demo Gardener',
       email: 'demo@example.com',
-      passwordHash: await bcrypt.hash('DemoTree2026!', 10),
+      passwordHash: await bcrypt.hash('DemoTree2026!', BCRYPT_ROUNDS),
     })
   } catch (error) {
     if (error.code !== 'ER_DUP_ENTRY') throw error

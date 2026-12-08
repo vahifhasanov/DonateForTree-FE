@@ -7,35 +7,21 @@ import {
   test,
   vi,
 } from 'vitest'
-import {
-  mkdtempSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-  rmSync,
-} from 'node:fs'
-import { resolve } from 'node:path'
-import { scryptSync } from 'node:crypto'
 import bcrypt from 'bcryptjs'
 import { createApi } from './index.js'
-import { importJson } from './import-json.js'
 import { openTestDatabase } from './test-database.js'
 
-let directory, database, server, base
+let database, server, base
 beforeAll(async () => {
   database = await openTestDatabase()
 }, 40000)
 beforeEach(async () => {
   await database.reset()
-  mkdirSync('.tmp', { recursive: true })
-  directory = mkdtempSync(resolve('.tmp/express-test-'))
 })
 afterEach(async () => {
   vi.restoreAllMocks()
   if (server?.listening) await new Promise((done) => server.close(done))
   server = null
-  if (directory) rmSync(directory, { recursive: true, force: true })
-  directory = null
 })
 afterAll(async () => {
   if (database) {
@@ -87,14 +73,35 @@ test('new accounts store bcrypt hashes and only expose public user fields', asyn
   expect(session.token).toMatch(/^[a-f0-9]{64}$/)
   expect(Object.keys(session.user).sort()).toEqual(['email', 'id', 'name'])
   const [[saved]] = await database.pool.execute(
-    'SELECT password_hash AS passwordHash, salt FROM users WHERE id = ?',
+    'SELECT password_hash AS passwordHash FROM users WHERE id = ?',
     [session.user.id],
   )
   expect(saved.passwordHash).toMatch(/^\$2[aby]\$10\$/)
-  expect(bcrypt.compareSync(credentials.password, saved.passwordHash)).toBe(
+  expect(await bcrypt.compare(credentials.password, saved.passwordHash)).toBe(
     true,
   )
-  expect(saved.salt).toBeNull()
+})
+
+test('login rejects a suffix beyond the bcrypt byte limit', async () => {
+  await start()
+  const password = '\u044f'.repeat(36)
+  expect(
+    (await call('/auth/register', { body: { ...credentials, password } }))
+      .status,
+  ).toBe(201)
+
+  const login = await call('/auth/login', {
+    body: { ...credentials, password },
+  })
+  expect(login.status).toBe(200)
+  expect(Object.keys(login.data.user).sort()).toEqual(['email', 'id', 'name'])
+  expect(
+    (
+      await call('/auth/login', {
+        body: { ...credentials, password: password + '!' },
+      })
+    ).status,
+  ).toBe(401)
 })
 
 test('concurrent registrations with the same normalized email create one account', async () => {
@@ -163,7 +170,7 @@ test('rejects invalid, expired and revoked tokens on protected routes', async ()
   }
   const { token } = await register()
   const now = Date.now()
-  vi.spyOn(Date, 'now').mockReturnValue(now + 86400001)
+  vi.spyOn(Date, 'now').mockReturnValue(now + (24 * 60 * 60 + 1) * 1000)
   expect((await call('/auth/me', { token })).status).toBe(401)
   vi.restoreAllMocks()
   const login = await call('/auth/login', { body: credentials })
@@ -228,109 +235,12 @@ test('idempotency survives restart, handles concurrent retries and is scoped per
   ).toHaveLength(1)
 })
 
-test.each(['plaintext', 'scrypt', 'bcrypt', 'long plaintext'])(
-  'preserves legacy %s accounts and plantings while migrating hashes',
-  async (format) => {
-    const salt = 'legacy-salt'
-    const password =
-      format === 'long plaintext' ? 'я'.repeat(37) : credentials.password
-    const user = {
-      id: 'legacy',
-      name: credentials.name,
-      email: credentials.email,
-      ...(format === 'bcrypt'
-        ? { passwordHash: bcrypt.hashSync(password, 10) }
-        : format === 'scrypt'
-          ? {
-              salt,
-              passwordHash: scryptSync(password, salt, 64).toString('hex'),
-            }
-          : { password }),
-    }
-    const trees = [
-      {
-        ...planting,
-        id: 'preserved',
-        userId: 'legacy',
-        location: 'Legacy location',
-        coordinates: [50.45, 30.52],
-        plantedAt: '2025-05-23',
-        total: 450,
-        requestKey: 'old-request',
-      },
-    ]
-    const path = resolve(directory, 'db.json')
-    const original = JSON.stringify({ users: [user], trees })
-    writeFileSync(path, original)
-    expect(await importJson(database.pool, path)).toEqual({
-      users: 1,
-      trees: 1,
-    })
-    await start()
-    const login = await call('/auth/login', {
-      body: { ...credentials, password },
-    })
-    expect(login.status).toBe(200)
-    const [[stored]] = await database.pool.execute(
-      'SELECT password_hash, salt FROM users WHERE id = ?',
-      ['legacy'],
-    )
-    const pattern =
-      format === 'long plaintext' ? /^[a-f0-9]{128}$/ : /^\$2[aby]\$/
-    expect(stored.password_hash).toMatch(pattern)
-    if (format === 'bcrypt')
-      expect(stored.password_hash).toBe(user.passwordHash)
-    const [{ requestKey, ...tree }] = trees
-    const retry = await call('/trees', {
-      body: planting,
-      token: login.data.token,
-      key: requestKey,
-    })
-    expect(retry.status).toBe(200)
-    expect(retry.data).toEqual(tree)
-    expect(await importJson(database.pool, path)).toBeNull()
-    expect(readFileSync(path, 'utf8')).toBe(original)
-  },
-)
-
-test('a foreign-key conflict rolls back the entire JSON import', async () => {
-  const path = resolve(directory, 'invalid.json')
-  writeFileSync(
-    path,
-    JSON.stringify({
-      users: [{ id: 'legacy', ...credentials }],
-      trees: [
-        {
-          ...planting,
-          id: 'missing-owner',
-          userId: 'unknown',
-          location: 'Kyiv',
-          coordinates: [50.45, 30.52],
-          plantedAt: '2025-05-23',
-          total: 450,
-        },
-      ],
-    }),
-  )
-  await expect(importJson(database.pool, path)).rejects.toMatchObject({
-    code: 'ER_NO_REFERENCED_ROW_2',
-  })
-  const [[saved]] = await database.pool.execute(
-    'SELECT id FROM users WHERE id = ?',
-    ['legacy'],
-  )
-  expect(saved).toBeUndefined()
-  const [[{ count }]] = await database.pool.execute(
-    'SELECT COUNT(*) AS count FROM json_imports',
-  )
-  expect(count).toBe(0)
-})
-
 test('failed writes return 500 without leaking paths or retaining an unsaved record', async () => {
+  const privatePath = '/private/mysql/data'
   await start()
   const { token } = await register()
   vi.spyOn(database.pool, 'getConnection').mockRejectedValueOnce(
-    new Error(directory),
+    new Error(privatePath),
   )
   const result = await call('/trees', {
     body: planting,
@@ -338,11 +248,11 @@ test('failed writes return 500 without leaking paths or retaining an unsaved rec
     key: 'write-failure-key',
   })
   expect(result.status).toBe(500)
-  expect(result.data.message).not.toContain(directory)
+  expect(result.data.message).not.toContain(privatePath)
   expect((await call('/my-trees', { token })).data).toEqual([])
   const execute = database.pool.execute.bind(database.pool)
   vi.spyOn(database.pool, 'execute').mockImplementationOnce((sql, values) => {
-    if (sql.startsWith('INSERT INTO users')) throw new Error(directory)
+    if (sql.startsWith('INSERT INTO users')) throw new Error(privatePath)
     return execute(sql, values)
   })
   const failedSignup = await call('/auth/register', {

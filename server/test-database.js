@@ -15,7 +15,6 @@ export async function openTestDatabase() {
       async reset() {
         await lock.execute('DELETE FROM trees')
         await lock.execute('DELETE FROM users')
-        await lock.execute('DELETE FROM json_imports')
       },
       async close() {
         try {
