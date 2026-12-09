@@ -1,7 +1,9 @@
 ﻿import { describe, expect, test } from 'vitest'
-import seed from '../../mock/migrations/legacy-trees.json'
+import trees from './fixtures/trees.json'
 import {
+  REGIONS,
   filterTrees,
+  plantingCoordinates,
   isTree,
   treeStats,
   validateCredentials,
@@ -29,26 +31,37 @@ describe('Planting business rules', () => {
     expect(
       validatePlanting({ quantity: 2, species: 'Oak', region: 'unknown' }),
     ).not.toBe('')
-    expect(seed.trees.every(isTree)).toBe(true)
-    expect(isTree({ ...seed.trees[0], coordinates: [null, 100] })).toBe(false)
-    expect(isTree({ ...seed.trees[0], total: 1 })).toBe(false)
-    expect(isTree({ ...seed.trees[0], plantedAt: 'not-a-date' })).toBe(false)
+    expect(trees.every(isTree)).toBe(true)
+    expect(isTree({ ...trees[0], coordinates: [null, 100] })).toBe(false)
+    expect(isTree({ ...trees[0], total: 1 })).toBe(false)
+    expect(isTree({ ...trees[0], plantedAt: 'not-a-date' })).toBe(false)
   })
   test('calculates statistics from quantities rather than number of records', () => {
-    const result = treeStats(
-      seed.trees.filter((tree) => tree.userId === 'demo'),
-    )
+    const result = treeStats(trees.filter((tree) => tree.userId === 'demo'))
     expect(result.count).toBe(12)
     expect(result.total).toBe(1800)
     expect(result.regions.size).toBe(2)
     expect(treeStats([]).count).toBe(0)
+  })
+  test('uses repeatable curated regional points, with no random drift', () => {
+    for (const region of REGIONS) {
+      expect(plantingCoordinates(region.id, 0)).toEqual(
+        plantingCoordinates(region.id, 3),
+      )
+      expect(plantingCoordinates(region.id, 0)).not.toEqual(
+        plantingCoordinates(region.id, 1),
+      )
+      expect(plantingCoordinates(region.id, 1).every(Number.isFinite)).toBe(
+        true,
+      )
+    }
   })
 })
 
 describe('Search and filters', () => {
   test('combines search, region, species and year', () => {
     expect(
-      filterTrees(seed.trees, {
+      filterTrees(trees, {
         search: '  UZHHOROD ',
         region: 'zakarpattia',
         species: 'Oak',
@@ -57,11 +70,11 @@ describe('Search and filters', () => {
     ).toEqual(['2351'])
   })
   test('searches species, region and ID, handles empty/no matches', () => {
-    expect(filterTrees(seed.trees, { search: 'lviv' })).toHaveLength(2)
-    expect(filterTrees(seed.trees, { search: 'pine' })).toHaveLength(2)
-    expect(filterTrees(seed.trees, { search: '2353' })).toHaveLength(1)
-    expect(filterTrees(seed.trees, { search: 'no such planting' })).toEqual([])
-    expect(filterTrees(seed.trees, {})).toHaveLength(6)
+    expect(filterTrees(trees, { search: 'lviv' })).toHaveLength(2)
+    expect(filterTrees(trees, { search: 'pine' })).toHaveLength(2)
+    expect(filterTrees(trees, { search: '2353' })).toHaveLength(1)
+    expect(filterTrees(trees, { search: 'no such planting' })).toEqual([])
+    expect(filterTrees(trees, {})).toHaveLength(6)
     expect(filterTrees([], {})).toEqual([])
   })
 })

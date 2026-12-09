@@ -1,12 +1,13 @@
 ﻿import { afterAll, beforeAll, describe, expect, test } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync, mkdirSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { createDemoApi } from '../../mock/server.js'
+import { createApi } from '../../server/index.js'
+import { ensureDemoUser } from '../../server/database.js'
+import { openTestDatabase } from '../../server/test-database.js'
 import { filterTrees, treeStats } from '../utils/trees.js'
 
-let server, base, directory, database, token, createdId
+let server, base, database, token, createdId
 async function start() {
-  server = createDemoApi(database)
+  await ensureDemoUser(database.pool)
+  server = createApi(database.pool)
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
   base = `http://127.0.0.1:${server.address().port}`
 }
@@ -23,18 +24,23 @@ async function call(path, body, options = {}) {
   return { status: response.status, data: await response.json() }
 }
 beforeAll(async () => {
-  mkdirSync('.tmp', { recursive: true })
-  directory = mkdtempSync(resolve('.tmp/api-test-'))
-  database = resolve(directory, 'db.json')
+  database = await openTestDatabase()
+  await database.reset()
   await start()
-})
+}, 40000)
 afterAll(async () => {
   if (server) await new Promise((done) => server.close(done))
-  if (directory) rmSync(directory, { recursive: true, force: true })
+  if (database) {
+    try {
+      await database.reset()
+    } finally {
+      await database.close()
+    }
+  }
 })
 
-describe('Live local HTTP API', () => {
-  test('GET starts empty and and blocks private database endpoints', async () => {
+describe('Express HTTP API', () => {
+  test('GET starts empty and blocks private database endpoints', async () => {
     expect((await call('/trees')).data).toEqual([])
     expect((await call('/users')).status).toBe(404)
     expect((await call('/db')).status).toBe(404)
@@ -59,7 +65,11 @@ describe('Live local HTTP API', () => {
     expect(result.data.user.email).toBe('test@example.com')
     expect(result.data.user.passwordHash).toBeUndefined()
     token = result.data.token
-    expect(readFileSync(database, 'utf8')).not.toContain('Example123!')
+    const [[stored]] = await database.pool.execute(
+      'SELECT password_hash FROM users WHERE id = ?',
+      [result.data.user.id],
+    )
+    expect(stored.password_hash).toMatch(/^\$2[aby]\$10\$/)
     expect(
       (
         await call('/auth/register', {
