@@ -1,34 +1,31 @@
-import { spawn } from 'node:child_process'
-import { createDemoApi } from '../mock/server.js'
-import { resolve } from 'node:path'
+import { createServer } from 'vite'
+import { startApi } from '../server/index.js'
 
-const api = createDemoApi(
-  resolve(process.env.DEMO_DB_PATH || 'mock/db.local.json'),
-)
-api.listen(Number(process.env.API_PORT || 3001), '127.0.0.1', () => {
-  console.log('Demo API started; launching Vite at http://127.0.0.1:5174')
-})
-const frontend = spawn(
-  process.execPath,
-  [
-    'node_modules/vite/bin/vite.js',
-    '--host',
-    '127.0.0.1',
-    '--port',
-    '5174',
-    '--strictPort',
-  ],
-  { stdio: 'inherit' },
-)
-function stop() {
-  frontend.kill()
-  api.close(() => process.exit())
+export async function startDev({ database, apiPort, frontendPort, apiUrl }) {
+  const stopApi = await startApi({ database, port: apiPort })
+  let frontend
+  try {
+    frontend = await createServer({
+      server: { host: '127.0.0.1', port: frontendPort, strictPort: true },
+      define: apiUrl
+        ? { 'import.meta.env.VITE_API_URL': JSON.stringify(apiUrl) }
+        : {},
+    })
+    await frontend.listen()
+    frontend.printUrls()
+    return async () => {
+      try {
+        await frontend.close()
+      } finally {
+        await stopApi()
+      }
+    }
+  } catch (error) {
+    try {
+      await frontend?.close()
+    } finally {
+      await stopApi()
+    }
+    throw error
+  }
 }
-process.on('SIGINT', stop)
-process.on('SIGTERM', stop)
-frontend.on('exit', () => api.close())
-api.on('error', (error) => {
-  console.error(error.message)
-  frontend.kill()
-  process.exitCode = 1
-})

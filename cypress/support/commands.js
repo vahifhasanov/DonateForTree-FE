@@ -1,8 +1,10 @@
 // ***********************************************
+import { cypressApi } from '../servers.js'
+
 // Existing routing/layout checks authenticate only when opening a private route.
 Cypress.Commands.add('visitDemo', (path) => {
   if (['/trees', '/plant'].includes(path)) {
-    cy.request('POST', 'http://127.0.0.1:3001/auth/login', {
+    cy.request('POST', new URL('/auth/login', cypressApi).href, {
       email: 'demo@example.com',
       password: 'DemoTree2026!',
     }).then(({ body }) => {

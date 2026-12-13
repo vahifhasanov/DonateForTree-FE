@@ -110,7 +110,10 @@ describe('Design pages and responsive layout', () => {
           )
         })
         checkLayout()
-        if ([1920, 1440, 1280, 768, 390, 320].includes(width))
+        if (
+          Cypress.expose('captureLayoutScreenshots') &&
+          [1920, 1440, 1280, 768, 390, 320].includes(width)
+        )
           cy.screenshot(`${width}-${path === '/' ? 'home' : path.slice(1)}`, {
             capture: 'fullPage',
           })
