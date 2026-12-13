@@ -1,7 +1,4 @@
-import { resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
-import { loadLocalEnv, workingDatabase } from '../server/database.js'
 import { startApi } from '../server/index.js'
 
 export async function startDev({ database, apiPort, frontendPort, apiUrl }) {
@@ -30,24 +27,5 @@ export async function startDev({ database, apiPort, frontendPort, apiUrl }) {
       await stopApi()
     }
     throw error
-  }
-}
-
-if (
-  process.argv[1] &&
-  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-) {
-  try {
-    loadLocalEnv()
-    const stop = await startDev({
-      database: workingDatabase(),
-      apiPort: Number(process.env.API_PORT || 3001),
-      frontendPort: 5174,
-    })
-    process.once('SIGINT', stop)
-    process.once('SIGTERM', stop)
-  } catch (error) {
-    console.error(`Development startup failed: ${error.code || error.message}`)
-    process.exitCode = 1
   }
 }

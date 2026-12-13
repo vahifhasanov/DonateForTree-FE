@@ -4,13 +4,13 @@ import {
   loadLocalEnv,
   setupDatabase,
   workingDatabase,
-} from '../server/database.js'
+} from './database.js'
 
 async function main() {
   loadLocalEnv()
   const [argument, ...rest] = process.argv.slice(2)
   if (rest.length || (argument && argument !== '--test'))
-    throw new Error('Use npm run db:setup [-- --test].')
+    throw new Error('Use npm --prefix server run db:setup [-- --test].')
 
   const databases = argument
     ? [TEST_DATABASE, E2E_DATABASE]

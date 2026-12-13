@@ -12,17 +12,19 @@
 Змінні з термінала мають пріоритет над файлом. Локальний файл із паролем
 виключений із Git.
 
+Встановіть залежності та запустіть кожну частину в окремому терміналі з кореня репозиторію.
+Express API за замовчуванням слухає `http://127.0.0.1:3001`.
+
 ```sh
-npm ci
-npm run db:setup
-npm run dev:all
+npm --prefix server ci
+npm --prefix server run db:setup
+npm --prefix server start
 ```
 
-Фронтенд: http://127.0.0.1:5174. Express API: http://127.0.0.1:3001.
-Альтернатива — окремі термінали:
+Фронтенд за замовчуванням доступний за адресою `http://localhost:5173`.
 
 ```sh
-npm run api
+npm ci
 npm run dev
 ```
 
@@ -53,7 +55,7 @@ ALTER TABLE users DROP COLUMN salt;
 DROP TABLE IF EXISTS json_imports;
 ```
 
-Для нової бази достатньо `npm run db:setup`. Локальний JSON із попередньої
+Для нової бази достатньо `npm --prefix server run db:setup`. Локальний JSON із попередньої
 версії можна зберегти як резервну копію поза Git.
 
 ## API
@@ -117,8 +119,9 @@ JSON обмежений 16 КіБ. Некоректні запити — 400, к
 npm run lint
 npm run build
 npm run format:check
-npm run db:setup -- --test
 npm run test:unit
+npm --prefix server run db:setup -- --test
+npm --prefix server test
 npm run test:e2e
 git diff --check
 ```
@@ -127,8 +130,8 @@ Vitest перевіряє Express через справжні HTTP-запити 
 вихід, помилки, розділення власників, ідемпотентність, перезапуск і збій запису.
 Серверні тести Vitest використовують виділену схему `donatefortree_test` та
 очищають її тестові таблиці. Для цього їм потрібне також право `DELETE`.
-Cypress самостійно запускає Vite на порту 5175 та Express на 3002. Тестові
-акаунти й посадки Cypress зберігаються в `donatefortree_e2e`. Схеми тестів
+Cypress E2E потребує залежностей обох частин і самостійно запускає Vite на порту 5175
+та Express на 3002. Тестові акаунти й посадки Cypress зберігаються в `donatefortree_e2e`. Схеми тестів
 задаються фіксованими іменами. Leaflet завантажується з unpkg, а тайли карти
 з OpenStreetMap.
 
