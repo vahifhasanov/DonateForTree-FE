@@ -24,13 +24,30 @@ describe('Lab 6 business workflows', () => {
       expect(response.statusCode).to.eq(201)
     })
     cy.contains('Demo planting saved!').should('be.visible')
+    cy.intercept('GET', '**/my-trees').as('collection')
     cy.get('main').contains('a', 'My trees').click()
+    cy.wait('@collection').its('response.statusCode').should('eq', 200)
     cy.contains('dd', '750 UAH').should('be.visible')
     cy.get('article').should('have.length', 1)
     cy.reload()
-    cy.get('article').should('have.length', 1)
+    cy.wait('@collection').its('response.statusCode').should('eq', 200)
+    cy.contains('article h2', 'Maple · 5 trees').should('be.visible')
+    cy.contains('article', 'Lviv oblast').should('be.visible')
+    cy.contains('dd', '750 UAH').should('be.visible')
+
+    cy.intercept('POST', '**/auth/logout').as('logout')
     cy.get('summary').click()
     cy.contains('button', 'Log out').click()
+    cy.wait('@logout').then(({ request, response }) => {
+      expect(response.statusCode).to.eq(200)
+      cy.request({
+        url: new URL('/auth/me', cypressApi).href,
+        headers: { Authorization: request.headers.authorization },
+        failOnStatusCode: false,
+      })
+        .its('status')
+        .should('eq', 401)
+    })
     cy.location('pathname').should('eq', '/login')
     cy.get('[name="email"]').type(email)
     cy.get('[name="password"]').type('Example123!')
@@ -40,6 +57,29 @@ describe('Lab 6 business workflows', () => {
     cy.location('pathname').should('eq', '/trees')
     cy.get('article').should('have.length', 1)
   })
+
+  it('validates a custom donation amount and lets the user edit the review', () => {
+    cy.visitDemo('/plant')
+    cy.get('[name="amount"][value="custom"]').check({ force: true })
+    cy.get('[aria-label="Custom amount in UAH"]').as('customAmount').type('225')
+    cy.contains('button', 'Review planting').click()
+
+    cy.get('@customAmount').should(($input) => {
+      expect($input[0].validity.stepMismatch).to.eq(true)
+    })
+    cy.contains('h2', 'Review your planting').should('not.exist')
+
+    cy.get('@customAmount').clear()
+    cy.get('@customAmount').type('450')
+    cy.contains('button', 'Review planting').click()
+    cy.contains('h2', 'Review your planting').should('be.visible')
+    cy.contains('3 Oak trees · Zakarpattia oblast · Total: 450 UAH').should(
+      'be.visible',
+    )
+    cy.contains('button', 'Edit selection').click()
+    cy.get('@customAmount').should('have.value', '450').and('not.be.disabled')
+  })
+
   it('handles HTTP failures and allows retry without crashing', () => {
     cy.intercept('GET', '**/trees', {
       statusCode: 503,
