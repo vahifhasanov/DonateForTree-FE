@@ -1,8 +1,8 @@
 ﻿import { afterAll, beforeAll, describe, expect, test } from 'vitest'
-import { createApi } from '../../server/index.js'
-import { ensureDemoUser } from '../../server/database.js'
-import { openTestDatabase } from '../../server/test-database.js'
-import { filterTrees, treeStats } from '../utils/trees.js'
+import { createApi } from './index.js'
+import { ensureDemoUser } from './database.js'
+import { openTestDatabase } from './test-database.js'
+import { filterTrees, treeStats } from '../src/utils/trees.js'
 
 let server, base, database, token, createdId
 async function start() {
